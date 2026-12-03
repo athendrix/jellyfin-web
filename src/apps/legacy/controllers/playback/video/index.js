@@ -582,6 +582,7 @@ export default function (view) {
     let loadingTimeout;
 
     function onWaiting() {
+        clearTimeout(loadingTimeout);
         loadingTimeout = setTimeout(() => {
             loading.show();
         }, 500);
@@ -618,6 +619,8 @@ export default function (view) {
         Events.on(player, 'endFetch', onEndFetch);
         Events.on(player, 'waiting', onWaiting);
         Events.on(player, 'canplay', onCanPlay);
+        // Not every player sends canplay after buffering (the desktop app's mpv player does not); playing means the same.
+        Events.on(player, 'playing', onCanPlay);
         resetUpNextDialog();
 
         if (player.isFetching) {
@@ -650,6 +653,7 @@ export default function (view) {
             Events.off(player, 'endFetch', onEndFetch);
             Events.off(player, 'waiting', onWaiting);
             Events.off(player, 'canplay', onCanPlay);
+            Events.off(player, 'playing', onCanPlay);
             currentPlayer = null;
         }
     }
