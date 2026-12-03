@@ -5,6 +5,7 @@
 
 import globalize from '../../../lib/globalize';
 import Events from '../../../utils/events.ts';
+import { EventType } from '../../../constants/eventType';
 import './waitStatusOverlay.scss';
 
 /**
@@ -72,6 +73,17 @@ class WaitStatusOverlay {
         Events.on(this.manager, 'enabled', (_event, enabled) => {
             if (!enabled) this.update(null);
         });
+
+        // The member list shown during normal play follows the video controls, so it does not sit on the video.
+        this.osdHidden = false;
+        Events.on(document, EventType.SHOW_VIDEO_OSD, (_event, visible) => {
+            this.osdHidden = !visible;
+            this.renderRoster();
+        });
+        document.addEventListener('viewshow', () => {
+            this.osdHidden = false;
+            this.renderRoster();
+        });
     }
 
     /**
@@ -131,6 +143,49 @@ class WaitStatusOverlay {
     }
 
     update(status) {
+        this.updatePanel(status);
+        this.renderRoster();
+    }
+
+    /**
+     * Shows the members of the group in a single line during normal play, under the header with the SyncPlay menu.
+     */
+    renderRoster() {
+        const members = this.status?.Members || [];
+        const show = members.length > 0 && !WaitStatusOverlay.isWaiting(this.status) && !this.osdHidden
+            && (!this.element || this.element.classList.contains('syncPlayWaitStatus-hidden'));
+
+        if (!this.rosterElement) {
+            if (!show) return;
+            this.rosterElement = createElement('div', 'syncPlayRoster syncPlayWaitStatus-hidden');
+            this.rosterElement.setAttribute('aria-label', globalize.translate('SyncPlayRosterLabel'));
+            document.body.appendChild(this.rosterElement);
+        }
+
+        const roster = this.rosterElement;
+        roster.classList.toggle('syncPlayWaitStatus-hidden', !show);
+        if (!show) return;
+
+        while (roster.firstChild) roster.removeChild(roster.firstChild);
+        const icon = createElement('span', 'material-icons groups syncPlayRoster-icon');
+        icon.setAttribute('aria-hidden', 'true');
+        roster.appendChild(icon);
+        members.forEach((member, index) => {
+            if (index > 0) roster.appendChild(document.createTextNode(', '));
+            // Names come from other users: text only.
+            const name = createElement('span', 'syncPlayRoster-name', member.UserName || '?');
+            if (member.IsIgnoringWait) {
+                name.classList.add('syncPlayRoster-away');
+                name.title = globalize.translate('SyncPlayWaitStageNotFollowing');
+            } else if (!member.IsReady) {
+                name.classList.add('syncPlayRoster-away');
+                name.title = globalize.translate('SyncPlayRosterCatchingUp');
+            }
+            roster.appendChild(name);
+        });
+    }
+
+    updatePanel(status) {
         this.status = status;
         // Durations in the status are as of when the server sent it; they are counted on from here.
         this.receivedAt = Date.now();
@@ -158,6 +213,7 @@ class WaitStatusOverlay {
         this.hideTimeout = setTimeout(() => {
             this.element.classList.add('syncPlayWaitStatus-hidden');
             this.stopTicking();
+            this.renderRoster();
         }, status ? HideDelay : 0);
     }
 

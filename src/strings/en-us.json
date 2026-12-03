@@ -1248,6 +1248,8 @@
     "MessageSyncPlayPlaybackPermissionRequired": "Playback permission required.",
     "MessageSyncPlayUserJoined": "{0} has joined the group.",
     "MessageSyncPlayUserLeft": "{0} has left the group.",
+    "SyncPlayRosterCatchingUp": "Catching up",
+    "SyncPlayRosterLabel": "SyncPlay group members",
     "SyncPlayWaitBuffered": "{0} s buffered",
     "SyncPlayWaitDownloading": "downloading at {0}",
     "SyncPlayWaitEveryoneReady": "Everyone is ready",

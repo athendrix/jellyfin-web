@@ -102,4 +102,37 @@ describe('WaitStatusOverlay', () => {
 
         root.remove();
     });
+
+    it('lists the members during normal play, following the video controls', () => {
+        const manager = createManager();
+        new WaitStatusOverlay(manager);
+
+        Events.trigger(manager, 'wait-status', [{
+            State: 'Playing',
+            WaitingSince: null,
+            Members: [
+                { UserName: 'alice', IsReady: true },
+                { UserName: '<b>bob</b>', IsReady: true },
+                { UserName: 'carol', IsReady: false }
+            ]
+        }]);
+
+        const roster = document.querySelector('.syncPlayRoster');
+        expect(roster).not.toBeNull();
+        expect(roster.classList.contains('syncPlayWaitStatus-hidden')).toBe(false);
+        expect(roster.textContent).toContain('alice');
+        expect(roster.textContent).toContain('<b>bob</b>');
+        expect(roster.querySelector('b')).toBeNull();
+        expect(roster.querySelectorAll('.syncPlayRoster-away')).toHaveLength(1);
+
+        Events.trigger(document, 'SHOW_VIDEO_OSD', [false]);
+        expect(roster.classList.contains('syncPlayWaitStatus-hidden')).toBe(true);
+        Events.trigger(document, 'SHOW_VIDEO_OSD', [true]);
+        expect(roster.classList.contains('syncPlayWaitStatus-hidden')).toBe(false);
+
+        Events.trigger(manager, 'enabled', [false]);
+        expect(roster.classList.contains('syncPlayWaitStatus-hidden')).toBe(true);
+
+        roster.remove();
+    });
 });
