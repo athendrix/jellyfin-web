@@ -52,12 +52,53 @@ describe('WaitStatusOverlay', () => {
         expect(root.querySelector('img')).toBeNull();
         expect(rows[1].textContent).toContain('<img src=x onerror=alert(1)>');
         expect(rows[1].querySelector('.syncPlayWaitStatus-barFill').style.width).toBe('42%');
-        expect(rows[1].textContent).toContain('42%');
-        expect(rows[2].querySelector('.syncPlayWaitStatus-indeterminate')).not.toBeNull();
-        expect(root.querySelector('.syncPlayWaitStatus-title').textContent).toContain('SyncPlayWaitTitle:2');
+        // No measurement, no bar: nothing pretends to move.
+        expect(rows[2].querySelector('.syncPlayWaitStatus-bar')).toBeNull();
+        expect(rows[2].textContent).toContain('SyncPlayWaitNoMeasurements');
+        expect(root.querySelector('.syncPlayWaitStatus-title').textContent).toContain('SyncPlayWaitTitleNames:');
+        expect(root.querySelector('.syncPlayWaitStatus-title').textContent).toContain('carol');
 
         // Waiting for 20 seconds: the group can be started without the slow members.
         expect(root.querySelector('.syncPlayWaitStatus-startNow').hidden).toBe(false);
+
+        root.remove();
+    });
+
+    it('shows the measurements and when the group gives up', () => {
+        const manager = createManager();
+        new WaitStatusOverlay(manager);
+
+        Events.trigger(manager, 'wait-status', [waitingStatus([
+            { UserName: 'alice', IsReady: true, Stage: 'Ready', Progress: 1 },
+            {
+                UserName: 'bob', IsReady: false, Stage: 'Buffering', Progress: 0.25, SecondsInStage: 12,
+                SecondsSinceProgress: 0.5, SecondsUntilGiveUp: 29.5, BufferedSeconds: 2.5, BytesPerSecond: 2400000,
+                IsTranscodingVideo: true, TranscodeSpeed: 3.2, TranscodedAheadSeconds: 40
+            },
+            {
+                UserName: 'carol', IsReady: false, Stage: 'Loading', Progress: null, SecondsInStage: 40,
+                SecondsSinceProgress: 22, SecondsUntilGiveUp: 8
+            },
+            { UserName: 'dave', IsReady: false, IsAbandoned: true, Stage: 'Seeking', Progress: 0.1 }
+        ])]);
+
+        const root = document.querySelector('.syncPlayWaitStatus');
+        const rows = root.querySelectorAll('.syncPlayWaitStatus-member');
+        expect(rows[1].textContent).toContain('SyncPlayWaitBuffered:2.5');
+        expect(rows[1].textContent).toContain('2.4 MB/s');
+        expect(rows[1].textContent).toContain('SyncPlayWaitTranscodingSpeed:3.2');
+        expect(rows[1].textContent).toContain('SyncPlayWaitTranscodedAhead:40');
+        expect(rows[1].textContent).toContain('SyncPlayWaitProgressing');
+        expect(rows[1].textContent).toContain('0:12');
+        expect(rows[2].textContent).toContain('SyncPlayWaitNoProgressGiveUp:22:8');
+        expect(rows[2].classList.contains('syncPlayWaitStatus-stalled')).toBe(true);
+        expect(rows[3].textContent).toContain('SyncPlayWaitStageSkipped');
+        expect(rows[3].querySelector('.syncPlayWaitStatus-bar')).toBeNull();
+
+        // The skipped member is no longer waited for.
+        const title = root.querySelector('.syncPlayWaitStatus-title').textContent;
+        expect(title).toContain('bob');
+        expect(title).not.toContain('dave');
 
         root.remove();
     });

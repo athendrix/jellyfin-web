@@ -32,6 +32,23 @@ function formatElapsed(millis) {
     return `${minutes}:${seconds.toString().padStart(2, '0')}`;
 }
 
+function isNumber(value) {
+    return typeof value === 'number' && isFinite(value);
+}
+
+function formatRate(bytesPerSecond) {
+    if (bytesPerSecond >= 1e6) return `${(bytesPerSecond / 1e6).toFixed(1)} MB/s`;
+    return `${Math.max(1, Math.round(bytesPerSecond / 1e3))} kB/s`;
+}
+
+function formatNames(names) {
+    try {
+        return new Intl.ListFormat(globalize.getCurrentLocale?.() || undefined, { style: 'long', type: 'conjunction' }).format(names);
+    } catch {
+        return names.join(', ');
+    }
+}
+
 function createElement(tag, className, text) {
     const elem = document.createElement(tag);
     if (className) elem.className = className;
@@ -115,6 +132,8 @@ class WaitStatusOverlay {
 
     update(status) {
         this.status = status;
+        // Durations in the status are as of when the server sent it; they are counted on from here.
+        this.receivedAt = Date.now();
 
         if (WaitStatusOverlay.isWaiting(status)) {
             clearTimeout(this.hideTimeout);
@@ -123,7 +142,7 @@ class WaitStatusOverlay {
             this.element.classList.remove('syncPlayWaitStatus-hidden');
 
             if (!this.tickInterval) {
-                this.tickInterval = setInterval(() => this.renderElapsed(), 1000);
+                this.tickInterval = setInterval(() => this.render(), 1000);
             }
             return;
         }
@@ -160,24 +179,36 @@ class WaitStatusOverlay {
         this.ensureElement();
 
         const members = this.status?.Members || [];
-        const waitingFor = members.filter(m => !m.IsReady && !m.IsIgnoringWait).length;
-        this.titleText.textContent = waitingFor > 0 ?
-            globalize.translate('SyncPlayWaitTitle', waitingFor) :
+        const waitingFor = members.filter(m => !m.IsReady && !m.IsIgnoringWait && !m.IsAbandoned);
+        this.titleText.textContent = waitingFor.length > 0 ?
+            globalize.translate('SyncPlayWaitTitleNames', formatNames(waitingFor.map(m => m.UserName || '?'))) :
             globalize.translate('SyncPlayWaitEveryoneReady');
 
         while (this.membersContainer.firstChild) {
             this.membersContainer.removeChild(this.membersContainer.firstChild);
         }
+        const age = Math.max(0, (Date.now() - (this.receivedAt || Date.now())) / 1000);
         for (const member of members) {
-            this.membersContainer.appendChild(this.renderMember(member));
+            this.membersContainer.appendChild(this.renderMember(member, age));
         }
         this.renderElapsed();
     }
 
-    renderMember(member) {
+    /**
+     * Renders one member: what it is doing, for how long, and the measurements that show whether it moves forward.
+     * @param {Object} member The member status.
+     * @param {number} age Seconds since the status was received.
+     * @returns {HTMLElement} The row.
+     */
+    renderMember(member, age) {
         const row = createElement('div', 'syncPlayWaitStatus-member');
+        const loading = !member.IsReady && !member.IsIgnoringWait;
         if (member.IsReady) row.classList.add('syncPlayWaitStatus-ready');
-        if (member.IsStalled) row.classList.add('syncPlayWaitStatus-stalled');
+
+        const sinceProgress = isNumber(member.SecondsSinceProgress) ? member.SecondsSinceProgress + age : null;
+        const giveUpIn = isNumber(member.SecondsUntilGiveUp) ? Math.max(0, member.SecondsUntilGiveUp - age) : null;
+        const stalled = loading && !member.IsAbandoned && (member.IsStalled || (sinceProgress !== null && sinceProgress >= 5));
+        if (stalled || member.IsAbandoned) row.classList.add('syncPlayWaitStatus-stalled');
 
         const line = createElement('div', 'syncPlayWaitStatus-memberLine');
         const name = createElement('span', 'syncPlayWaitStatus-name', member.UserName || '');
@@ -191,41 +222,83 @@ class WaitStatusOverlay {
             stageText = globalize.translate('SyncPlayWaitStageReady');
         } else if (member.IsIgnoringWait) {
             stageText = globalize.translate('SyncPlayWaitStageNotFollowing');
+        } else if (member.IsAbandoned) {
+            stageText = globalize.translate('SyncPlayWaitStageSkipped');
         } else if (member.IsStalled) {
             stageText = globalize.translate('SyncPlayWaitStageNotResponding');
         } else {
             stageText = globalize.translate(Object.hasOwn(StageStrings, member.Stage) ? StageStrings[member.Stage] : StageStrings.Unknown);
-            if (typeof member.Progress === 'number' && isFinite(member.Progress)) {
-                stageText += ` ${Math.round(Math.min(1, Math.max(0, member.Progress)) * 100)}%`;
+            if (isNumber(member.SecondsInStage)) {
+                stageText += ` · ${formatElapsed((member.SecondsInStage + age) * 1000)}`;
             }
         }
-        const stage = createElement('span', 'syncPlayWaitStatus-stage', stageText);
-
         line.appendChild(name);
-        line.appendChild(stage);
+        line.appendChild(createElement('span', 'syncPlayWaitStatus-stage', stageText));
+        row.appendChild(line);
 
-        const bar = createElement('div', 'syncPlayWaitStatus-bar');
-        const fill = createElement('div', 'syncPlayWaitStatus-barFill');
-        if (member.IsReady) {
-            fill.style.width = '100%';
-        } else if (typeof member.Progress === 'number' && isFinite(member.Progress)) {
-            fill.style.width = `${Math.round(Math.min(1, Math.max(0, member.Progress)) * 100)}%`;
-        } else if (!member.IsStalled && !member.IsIgnoringWait) {
-            bar.classList.add('syncPlayWaitStatus-indeterminate');
-        } else {
-            fill.style.width = '0%';
-        }
-        bar.setAttribute('role', 'progressbar');
-        bar.setAttribute('aria-label', member.UserName || '');
-        if ((typeof member.Progress === 'number' && isFinite(member.Progress)) || member.IsReady) {
+        // A bar only for a real measurement: how much is buffered against what playback needs.
+        const hasProgress = loading && !member.IsAbandoned && isNumber(member.Progress);
+        if (member.IsReady || hasProgress) {
+            const percent = member.IsReady ? 100 : Math.round(Math.min(1, Math.max(0, member.Progress)) * 100);
+            const bar = createElement('div', 'syncPlayWaitStatus-bar');
+            const fill = createElement('div', 'syncPlayWaitStatus-barFill');
+            fill.style.width = `${percent}%`;
+            bar.setAttribute('role', 'progressbar');
+            bar.setAttribute('aria-label', member.UserName || '');
             bar.setAttribute('aria-valuemin', '0');
             bar.setAttribute('aria-valuemax', '100');
-            bar.setAttribute('aria-valuenow', String(member.IsReady ? 100 : Math.round(Math.min(1, Math.max(0, member.Progress)) * 100)));
+            bar.setAttribute('aria-valuenow', String(percent));
+            bar.appendChild(fill);
+            row.appendChild(bar);
         }
-        bar.appendChild(fill);
 
-        row.appendChild(line);
-        row.appendChild(bar);
+        if (!loading) {
+            return row;
+        }
+
+        // The facts, measured by the member's player and by the server.
+        const facts = [];
+        if (isNumber(member.BufferedSeconds)) {
+            facts.push(globalize.translate('SyncPlayWaitBuffered', member.BufferedSeconds.toFixed(1)));
+        }
+        if (isNumber(member.BytesPerSecond) && member.BytesPerSecond > 0) {
+            facts.push(globalize.translate('SyncPlayWaitDownloading', formatRate(member.BytesPerSecond)));
+        }
+        if (member.IsTranscodingVideo === true || member.IsTranscodingVideo === false) {
+            const key = member.IsTranscodingVideo ? 'SyncPlayWaitTranscoding' : 'SyncPlayWaitRemuxing';
+            facts.push(isNumber(member.TranscodeSpeed) ?
+                globalize.translate(key + 'Speed', member.TranscodeSpeed.toFixed(1)) :
+                globalize.translate(key));
+            if (isNumber(member.TranscodedAheadSeconds)) {
+                facts.push(globalize.translate('SyncPlayWaitTranscodedAhead', Math.max(0, Math.round(member.TranscodedAheadSeconds))));
+            }
+        }
+        if (facts.length === 0 && !member.IsAbandoned) {
+            facts.push(globalize.translate('SyncPlayWaitNoMeasurements'));
+        }
+        if (facts.length > 0) {
+            row.appendChild(createElement('div', 'syncPlayWaitStatus-facts', facts.join(' · ')));
+        }
+
+        // Whether it is moving forward, and what happens if it does not.
+        let verdict = null;
+        if (member.IsAbandoned) {
+            verdict = globalize.translate('SyncPlayWaitSkippedDetail');
+        } else if (member.IsStalled) {
+            verdict = giveUpIn !== null ?
+                globalize.translate('SyncPlayWaitNoResponseGiveUp', Math.ceil(giveUpIn)) :
+                globalize.translate('SyncPlayWaitNoResponse');
+        } else if (stalled) {
+            verdict = giveUpIn !== null ?
+                globalize.translate('SyncPlayWaitNoProgressGiveUp', Math.floor(sinceProgress), Math.ceil(giveUpIn)) :
+                globalize.translate('SyncPlayWaitNoProgress', Math.floor(sinceProgress));
+        } else if (sinceProgress !== null) {
+            verdict = globalize.translate('SyncPlayWaitProgressing');
+        }
+        if (verdict) {
+            row.appendChild(createElement('div', 'syncPlayWaitStatus-verdict', verdict));
+        }
+
         return row;
     }
 }

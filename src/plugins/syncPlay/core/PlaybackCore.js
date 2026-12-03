@@ -165,6 +165,25 @@ class PlaybackCore {
     }
 
     /**
+     * Tells the group this client is ready when its player has buffered enough but never said so: mpv reports
+     * playing only when it actually plays, and the group keeps a buffering member paused until it is ready.
+     * @param {string} stage The stage the client is stuck in: 'Buffering' or 'Seeking'.
+     */
+    completeStuckLoad(stage) {
+        if (stage === 'Seeking' && this.pendingSeekToken) {
+            // Same as reaching the seek target normally.
+            this.pendingSeekToken = null;
+            this.localPause();
+            this.sendBufferingRequest(false);
+            return;
+        }
+
+        clearTimeout(this.manager.getPlayerWrapper()?.notifyBuffering);
+        this.playerIsBuffering = false;
+        this.sendBufferingRequest(false);
+    }
+
+    /**
      * Gets playback buffering status.
      * @returns {boolean} _true_ if player is buffering, _false_ otherwise.
      */

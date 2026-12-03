@@ -174,12 +174,14 @@ class QueueCore {
      */
     cancelPendingReadyRequest() {
         this.pendingReadyToken = null;
+        this.pendingReadyApiClient = null;
     }
 
     scheduleReadyRequestOnPlaybackStart(apiClient, origin) {
         // Opening the media can take a long time (starting a transcode, extracting subtitles, a slow link).
-        // Wait for as long as it takes: the progress reporter keeps the group informed, and the group
-        // only gives up on this client if it stops reporting.
+        // Wait for as long as it takes: the progress reporter keeps the group informed, the group only gives up on
+        // this client if it stops making progress, and the reporter sends the ready request itself if the player
+        // loads the media but never reports playback as started.
         const token = {};
         this.pendingReadyToken = token;
         const reporter = this.manager.getLoadProgressReporter();
@@ -187,32 +189,13 @@ class QueueCore {
 
         // Gives up when the player is closed before the media opens, or after a very long time, so that this
         // client does not keep the group waiting while it is not loading anything anymore.
-        Helper.waitForEventOnce(this.manager, 'playbackstart', MaxLoadingTime, ['playbackerror', 'playbackstop']).then(async () => {
+        this.pendingReadyApiClient = apiClient;
+        Helper.waitForEventOnce(this.manager, 'playbackstart', MaxLoadingTime, ['playbackerror', 'playbackstop']).then(() => {
             if (this.pendingReadyToken !== token) {
                 console.debug('SyncPlay scheduleReadyRequestOnPlaybackStart: superseded, ignoring playback start.', origin);
                 return;
             }
-            this.pendingReadyToken = null;
-
-            console.debug('SyncPlay scheduleReadyRequestOnPlaybackStart: local pause and notify server.');
-            const playerWrapper = this.manager.getPlayerWrapper();
-            playerWrapper.localPause();
-
-            const currentTime = new Date();
-            const now = this.manager.timeSyncCore.localDateToRemote(currentTime);
-            const currentPosition = (playerWrapper.currentTimeAsync ?
-                await playerWrapper.currentTimeAsync() :
-                playerWrapper.currentTime());
-            const currentPositionTicks = Math.round(currentPosition * Helper.TicksPerMillisecond);
-            const isPlaying = playerWrapper.isPlaying();
-
-            reporter.stop();
-            apiClient.requestSyncPlayReady({
-                When: now.toISOString(),
-                PositionTicks: currentPositionTicks,
-                IsPlaying: isPlaying,
-                PlaylistItemId: this.getCurrentPlaylistItemId()
-            });
+            return this.sendReadyAfterLoad(apiClient, origin);
         }).catch((error) => {
             if (this.pendingReadyToken !== token) {
                 return;
@@ -227,6 +210,51 @@ class QueueCore {
 
             this.manager.haltGroupPlayback(apiClient);
         });
+    }
+
+    /**
+     * Tells the group that this client has loaded the media: pauses it and sends a ready request.
+     * @param {Object} apiClient The ApiClient.
+     * @param {string} origin The origin of the call, used for debug.
+     */
+    async sendReadyAfterLoad(apiClient, origin) {
+        this.pendingReadyToken = null;
+        this.pendingReadyApiClient = null;
+
+        console.debug('SyncPlay sendReadyAfterLoad: local pause and notify server.', origin);
+        const playerWrapper = this.manager.getPlayerWrapper();
+        playerWrapper.localPause();
+
+        const currentTime = new Date();
+        const now = this.manager.timeSyncCore.localDateToRemote(currentTime);
+        const currentPosition = (playerWrapper.currentTimeAsync ?
+            await playerWrapper.currentTimeAsync() :
+            playerWrapper.currentTime());
+        const currentPositionTicks = Math.round(currentPosition * Helper.TicksPerMillisecond);
+        const isPlaying = playerWrapper.isPlaying();
+
+        this.manager.getLoadProgressReporter().stop();
+        apiClient.requestSyncPlayReady({
+            When: now.toISOString(),
+            PositionTicks: currentPositionTicks,
+            IsPlaying: isPlaying,
+            PlaylistItemId: this.getCurrentPlaylistItemId()
+        });
+    }
+
+    /**
+     * Sends the ready request that waits for playback to start, when the player has loaded the media but never
+     * reported playback as started (seen with the desktop app).
+     * @param {string} origin The origin of the call, used for debug.
+     * @returns {boolean} _true_ if a ready request was pending.
+     */
+    completePendingReady(origin) {
+        if (!this.pendingReadyToken || !this.pendingReadyApiClient) {
+            return false;
+        }
+
+        this.sendReadyAfterLoad(this.pendingReadyApiClient, origin);
+        return true;
     }
 
     /**
